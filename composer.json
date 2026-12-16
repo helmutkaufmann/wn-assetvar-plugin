@@ -1,0 +1,13 @@
+{
+    "name": "mercator/wn-assetvar-plugin",
+    "type": "winter-plugin",
+    "description": "Writes site.yaml assetVars into theme-variables.less in assets/less of the current theme directory.",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2",
+        "composer/installers": "~1.11 || ~2.0"
+    },
+    "extra": {
+        "installer-name": "assetvar"
+    }
+}
