@@ -7,7 +7,7 @@ use Cms\Models\ThemeData;
 use Yaml;
 use File;
 use Cache;
-use Process;
+use Illuminate\Support\Facades\Process;
 use Log;
 use Flash;
 
@@ -66,39 +66,81 @@ class ExportThemeVars extends Command
             }
         }
 
-        // Check against Cache to avoid unnecessary writes
-        $cacheKey = 'mercator.assetvar.' . $theme->getDirName();
-        $cachedValues = Cache::get($cacheKey);
         $outputPath = $theme->getPath() . '/assets/src/less/assetVars.less';
+        $cssPath = $theme->getPath() . '/assets/dist/theme.css';
+        $cacheKey = 'mercator.assetvar.' . $theme->getDirName();
 
-        // No assetVar changed
-        if ($cachedValues === $currentValues && File::exists($outputPath)) {
+        // Nothing to do when the values are the same and the last build succeeded
+        if (Cache::get($cacheKey) === $currentValues && File::exists($outputPath) && File::exists($cssPath)) {
             Flash::success("Changes to frontend style saved.");
             return 0;
         }
 
-        // Write the file only if data changed or file is missing
-        $finalOutput = "/* Generated: " . date('Y-m-d H:i:s') . " */\n\n" . $varsContent;
-        
-        File::put($outputPath, $finalOutput);
-        Cache::forever($cacheKey, $currentValues);
-        
-       // Update .css
-        try {
-            $theme = Theme::getActiveTheme();
-            $themeUrl = "/themes/" . $theme->getDirName() . "/";
-            $theme = $theme->getPath();
-            system(base_path("/node_modules/.bin/lessc") . " -rewrite-urls=all --rootpath=$themeUrl $theme/theme_less.less $theme/assets/dist/theme.css");
-            Log::info(base_path("/node_modules/.bin/lessc") . " -rewrite-urls=all --rootpath=$themeUrl $theme/theme_less.less $theme/assets/dist/theme.css");
-            $this->info("Frontend style changes detected and .css style sheet updated.");   
-            Flash::success("Changes tofrontend styles saved and .css style sheet updated.");
-        } catch (\Exception $e) {
-            // Handle errors (e.g., program not found or crashed)
-            Flash::error("Changes to .css style sheet failed.");
-            Log::error("Changes to .css style sheet failed: " . $e->getMessage());
+        File::put($outputPath, "/* Generated: " . date('Y-m-d H:i:s') . " */\n\n" . $varsContent);
+        Cache::forget($cacheKey);
+
+        $error = $this->buildCss($theme, $cssPath);
+        if ($error !== null) {
+            Log::error("Changes to .css style sheet failed: " . $error);
+            Flash::error("Settings saved, but the style sheet could not be rebuilt. See the event log.");
+            $this->error($error);
+            return 1;
         }
 
-        return 1;
+        Cache::forever($cacheKey, $currentValues);
+        $this->info("Frontend style changes detected and .css style sheet updated.");
+        Flash::success("Changes to frontend styles saved and .css style sheet updated.");
+        return 0;
+    }
+
+    /**
+     * Compile theme_less.less. Returns null on success, else the reason. The old style sheet
+     * is kept when the build fails.
+     */
+    protected function buildCss(Theme $theme, string $cssPath): ?string
+    {
+        $node = $this->findNode();
+        if (!$node) {
+            return 'Node.js was not found. Set NODE_BINARY in .env to its full path.';
+        }
+
+        $temp = $cssPath . '.new';
+        $result = Process::run([
+            $node,
+            base_path('node_modules/less/bin/lessc'),
+            '-rewrite-urls=all',
+            '--rootpath=/themes/' . $theme->getDirName() . '/',
+            $theme->getPath() . '/theme_less.less',
+            $temp,
+        ]);
+
+        if (!$result->successful() || !File::exists($temp)) {
+            File::delete($temp);
+            return trim($result->errorOutput() . $result->output()) ?: 'lessc exited with ' . $result->exitCode();
+        }
+
+        File::move($temp, $cssPath);
+        return null;
+    }
+
+    /** The web server's PATH often lacks Node (nvm, Homebrew), so look in the usual places. */
+    protected function findNode(): ?string
+    {
+        $home = function_exists('posix_getpwuid') ? (posix_getpwuid(fileowner(base_path()))['dir'] ?? '') : '';
+        $nvm = glob($home . '/.nvm/versions/node/*/bin/node') ?: [];
+        natsort($nvm);
+
+        $candidates = array_merge(
+            [env('NODE_BINARY'), '/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node'],
+            array_reverse($nvm)
+        );
+
+        foreach (array_filter($candidates) as $path) {
+            if (is_executable($path)) {
+                return $path;
+            }
+        }
+        return null;
     }
 
     /**
